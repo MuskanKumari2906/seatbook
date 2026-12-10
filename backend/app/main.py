@@ -1,10 +1,12 @@
 from fastapi import Depends, FastAPI
 from sqlalchemy import text
 from sqlalchemy.orm import Session
+from app.routers import bookings
 
 from app.database import get_db, redis_client
 
 app = FastAPI(title="SeatBook")
+app.include_router(bookings.router)
 
 
 @app.get("/health")
