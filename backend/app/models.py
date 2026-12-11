@@ -2,7 +2,8 @@ from datetime import datetime
 from uuid import uuid4
 
 from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, func
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
 
 
 class Base(DeclarativeBase):
@@ -46,6 +47,7 @@ class Event(Timestamped, Base):
     venue: Mapped[str]
     starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     opens_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    tiers: Mapped[list["Tier"]] = relationship(order_by="Tier.id")
 
 
 class Tier(Base):
