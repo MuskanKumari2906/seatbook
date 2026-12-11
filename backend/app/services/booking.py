@@ -1,9 +1,11 @@
-from datetime import datetime, timezone
+from collections import Counter
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.models import Booking, Event, Tier
 
 
@@ -12,6 +14,10 @@ class BookingError(Exception):
 
 
 class TierNotFound(BookingError):
+    status_code = 404
+
+
+class BookingNotFound(BookingError):
     status_code = 404
 
 
@@ -27,12 +33,38 @@ class AlreadyBooked(BookingError):
     status_code = 409
 
 
+class HoldExpired(BookingError):
+    status_code = 410
+
+
 def _find_by_key(db: Session, key: str) -> Booking | None:
     return db.scalar(select(Booking).where(Booking.idempotency_key == key))
 
 
+def _take_seat(db: Session, tier_id: int) -> bool:
+    """Check and decrement in one statement, so two requests can never take the same last seat."""
+    result = db.execute(
+        update(Tier).where(Tier.id == tier_id, Tier.available > 0).values(available=Tier.available - 1)
+    )
+    return result.rowcount == 1
+
+
+def release_expired_holds(db: Session) -> int:
+    """Expire overdue holds and give their seats back, all in one transaction."""
+    freed = db.execute(
+        update(Booking)
+        .where(Booking.status == "held", Booking.hold_expires_at <= datetime.now(timezone.utc))
+        .values(status="expired")
+        .returning(Booking.tier_id)
+        .execution_options(synchronize_session=False)
+    ).scalars().all()
+    for tier_id, count in sorted(Counter(freed).items()):  # fixed lock order avoids deadlocks
+        db.execute(update(Tier).where(Tier.id == tier_id).values(available=Tier.available + count))
+    db.commit()
+    return len(freed)
+
+
 def book_seat(db: Session, user_id: int, tier_id: int, idempotency_key: str) -> Booking:
-    # A retry of a request we already handled returns the same booking.
     if existing := _find_by_key(db, idempotency_key):
         return existing
 
@@ -41,20 +73,20 @@ def book_seat(db: Session, user_id: int, tier_id: int, idempotency_key: str) -> 
     ).first()
     if row is None:
         raise TierNotFound("Ticket type not found")
-    tier, event = row
-    if datetime.now(timezone.utc) < event.opens_at:
+    _, event = row
+    now = datetime.now(timezone.utc)
+    if now < event.opens_at:
         raise NotOpenYet("Booking has not opened yet")
 
-    # The key step: check and decrement in ONE statement, so no one can slip in between.
-    taken = db.execute(
-        update(Tier).where(Tier.id == tier_id, Tier.available > 0).values(available=Tier.available - 1)
-    )
-    if taken.rowcount == 0:
-        raise SoldOut("Sold out")
+    if not _take_seat(db, tier_id):
+        # Seats may be tied up in expired holds the sweeper has not reached yet.
+        if release_expired_holds(db) == 0 or not _take_seat(db, tier_id):
+            raise SoldOut("Sold out")
 
     booking = Booking(
-        event_id=event.id, tier_id=tier_id, user_id=user_id,
-        status="confirmed", idempotency_key=idempotency_key,
+        event_id=event.id, tier_id=tier_id, user_id=user_id, status="held",
+        hold_expires_at=now + timedelta(seconds=settings.hold_seconds),
+        idempotency_key=idempotency_key,
     )
     db.add(booking)
     try:
@@ -62,6 +94,45 @@ def book_seat(db: Session, user_id: int, tier_id: int, idempotency_key: str) -> 
     except IntegrityError:
         db.rollback()  # undoes the decrement too, so the seat is not lost
         if existing := _find_by_key(db, idempotency_key):
-            return existing  # two identical requests arrived at the same moment
+            return existing
         raise AlreadyBooked("You already have a booking for this event")
+    return booking
+
+
+def confirm_booking(db: Session, user_id: int, booking_id: int) -> Booking:
+    confirmed = db.execute(
+        update(Booking)
+        .where(
+            Booking.id == booking_id, Booking.user_id == user_id,
+            Booking.status == "held", Booking.hold_expires_at > datetime.now(timezone.utc),
+        )
+        .values(status="confirmed", hold_expires_at=None)
+        .returning(Booking.id)
+        .execution_options(synchronize_session=False)
+    ).scalar_one_or_none()
+    db.commit()
+    booking = db.get(Booking, booking_id, populate_existing=True)
+    if booking is None or booking.user_id != user_id:
+        raise BookingNotFound("Booking not found")
+    if confirmed is None and booking.status != "confirmed":  # an already confirmed booking is fine
+        raise HoldExpired("Your hold has expired or was cancelled")
+    return booking
+
+
+def cancel_booking(db: Session, user_id: int, booking_id: int) -> Booking:
+    tier_id = db.execute(
+        update(Booking)
+        .where(Booking.id == booking_id, Booking.user_id == user_id, Booking.status.in_(("held", "confirmed")))
+        .values(status="cancelled")
+        .returning(Booking.tier_id)
+        .execution_options(synchronize_session=False)
+    ).scalar_one_or_none()
+    if tier_id is not None:  # the seat goes back in the same transaction as the cancellation
+        db.execute(update(Tier).where(Tier.id == tier_id).values(available=Tier.available + 1))
+    db.commit()
+    booking = db.get(Booking, booking_id, populate_existing=True)
+    if booking is None or booking.user_id != user_id:
+        raise BookingNotFound("Booking not found")
+    if tier_id is None and booking.status != "cancelled":
+        raise BookingError(f"A booking that is {booking.status} cannot be cancelled")
     return booking

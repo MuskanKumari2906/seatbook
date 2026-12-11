@@ -68,6 +68,7 @@ class Booking(Timestamped, Base):
         # one active (held or confirmed) booking per student per event
         Index("one_active_booking", "event_id", "user_id", unique=True,
               postgresql_where="status IN ('held', 'confirmed')"),
+        Index("ix_bookings_active_holds", "hold_expires_at", postgresql_where="status = 'held'"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
