@@ -4,13 +4,14 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.services.booking import BookingError, book_seat
+from app.dependencies import get_current_user
+from app.models import User
 
 router = APIRouter(prefix="/bookings", tags=["bookings"])
 
 
 class BookingRequest(BaseModel):
     tier_id: int
-    user_id: int  # temporary: after we add login, this will come from the auth token
 
 
 class BookingOut(BaseModel):
@@ -26,9 +27,10 @@ class BookingOut(BaseModel):
 def create_booking(
     body: BookingRequest,
     idempotency_key: str = Header(),
+    user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     try:
-        return book_seat(db, body.user_id, body.tier_id, idempotency_key)
+        return book_seat(db, user.id, body.tier_id, idempotency_key)
     except BookingError as e:
         raise HTTPException(status_code=e.status_code, detail=str(e))
