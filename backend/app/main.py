@@ -7,7 +7,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.database import get_db, redis_client
-from app.routers import auth, bookings, clubs, events
+from app.routers import auth, bookings, clubs, events, waitlist
 from app.services.booking import BookingError
 from app.tasks import sweep_loop
 
@@ -24,6 +24,7 @@ app.include_router(auth.router)
 app.include_router(clubs.router)
 app.include_router(events.router)
 app.include_router(bookings.router)
+app.include_router(waitlist.router)
 
 
 @app.exception_handler(BookingError)

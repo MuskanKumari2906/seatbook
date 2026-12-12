@@ -3,7 +3,7 @@ from uuid import uuid4
 
 from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
-
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, UniqueConstraint, func
 
 
 class Base(DeclarativeBase):
@@ -80,3 +80,11 @@ class Booking(Timestamped, Base):
     ticket_code: Mapped[str] = mapped_column(unique=True, default=lambda: uuid4().hex)
     hold_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     checked_in_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+class WaitlistEntry(Timestamped, Base):
+    __tablename__ = "waitlist_entries"
+    __table_args__ = (UniqueConstraint("tier_id", "user_id"),)  # one place in line per student per tier
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tier_id: Mapped[int] = mapped_column(ForeignKey("tiers.id"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
